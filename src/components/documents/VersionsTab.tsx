@@ -6,6 +6,7 @@ import type { DocumentVersionRow } from "@/types/database";
 
 export interface VersionsTabProps {
   versions: DocumentVersionRow[];
+  canView: boolean;
   canEdit: boolean;
   readOnly: boolean;
   selectedVersionId?: string;
@@ -21,6 +22,7 @@ const ACCEPTED = ".pdf,.jpg,.jpeg,.png,.tif,.tiff";
 /** Tab "Phiên bản" — dropzone upload + danh sách version (mới nhất trên đầu) — Spec_02 mục 5 #6-#9 */
 export function VersionsTab({
   versions,
+  canView,
   canEdit,
   readOnly,
   selectedVersionId,
@@ -121,14 +123,16 @@ export function VersionsTab({
                 <Button variant="ghost" size="icon" title="Xem" onClick={() => onSelectVersion(v)}>
                   <Eye className="h-3.5 w-3.5" />
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  title="Tải xuống"
-                  onClick={() => onDownloadVersion(v)}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </Button>
+                {canView && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title="Tải xuống"
+                    onClick={() => onDownloadVersion(v)}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </Button>
+                )}
                 {!v.is_current && (
                   <Button
                     variant="ghost"

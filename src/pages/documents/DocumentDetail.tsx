@@ -20,7 +20,7 @@ import { CompareModal } from "@/components/documents/CompareModal";
 
 import { useVoyage } from "@/hooks/useVoyage";
 import { useDocumentTypes } from "@/hooks/useDocumentTypes";
-import { useModulePermission } from "@/hooks/usePermission";
+import { useModulePermission, usePermission } from "@/hooks/usePermission";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useOcrSearch } from "@/hooks/useOcrSearch";
 import {
@@ -31,6 +31,7 @@ import {
   useUpdateDocument,
   useUpsertClaim,
   useVersionFileUrl,
+  resolveVersionFileUrl,
   type ExtractFieldSlot,
 } from "@/hooks/useDocumentDetail";
 import { useCreateDocument, useDeleteDocuments } from "@/hooks/useDocuments";
@@ -69,13 +70,32 @@ export default function DocumentDetail() {
   const detail = useDocumentDetail(documentId);
   const readOnly = voyage?.status === "closed";
 
-  // ---- Mode ----
-  const initialMode: DetailMode = isAddMode ? "adding" : searchParams.get("mode") === "edit" ? "editing" : "view";
-  const [mode, setMode] = useState<DetailMode>(initialMode);
-
   // ---- Form chính (react-hook-form + zod, validate thủ công khi Lưu) ----
   const methods = useForm<DocumentFormValues>({ defaultValues: emptyDocumentFormValues });
   const { reset, getValues, setError, clearErrors } = methods;
+
+  const documentTypeId = detail.data?.document.document_type_id ?? null;
+  const selectedNewTypeId = isAddMode ? methods.watch("document_type_id") || null : null;
+
+  const { data: canViewDocument = false } = usePermission("view", {
+    documentTypeId: documentTypeId ?? undefined,
+  });
+  const { data: canEditDocument = false } = usePermission("edit", {
+    documentTypeId: documentTypeId ?? undefined,
+  });
+  const { data: canDeleteDocument = false } = usePermission("delete", {
+    documentTypeId: documentTypeId ?? undefined,
+  });
+  const { data: canPrintDocument = false } = usePermission("print", {
+    documentTypeId: documentTypeId ?? undefined,
+  });
+  const { data: canCreateSelectedType = false } = usePermission("create", {
+    documentTypeId: selectedNewTypeId ?? undefined,
+  });
+
+  // ---- Mode ----
+  const initialMode: DetailMode = isAddMode ? "adding" : searchParams.get("mode") === "edit" ? "editing" : "view";
+  const [mode, setMode] = useState<DetailMode>(initialMode);
 
   // ---- State phụ: trích yếu, khiếu nại, tab, version đang xem, modal ----
   const [extractSlots, setExtractSlots] = useState<ExtractFieldSlot[]>([]);
@@ -88,12 +108,22 @@ export default function DocumentDetail() {
   const [compareOpen, setCompareOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [routeLeaveConfirmOpen, setRouteLeaveConfirmOpen] = useState(false);
+  const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
 
   // Nạp dữ liệu vào form khi tải xong / khi bắt đầu edit
   useEffect(() => {
+    if (isAddMode) {
+      reset(emptyDocumentFormValues);
+      setExtractSlots([]);
+      setClaimDraft({});
+      setSelectedVersionId(undefined);
+      setIsDirty(false);
+      return;
+    }
     if (!detail.data) return;
     const { document } = detail.data;
     reset({
@@ -107,7 +137,7 @@ export default function DocumentDetail() {
     setClaimDraft(detail.data.claim ?? { claim_type: "hull_machinery", status: "not_applicable" });
     setSelectedVersionId((prev) => prev ?? detail.data.versions.find((v) => v.is_current)?.id ?? detail.data.versions[0]?.id);
     setIsDirty(false);
-  }, [detail.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [detail.data, isAddMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selectedVersion: DocumentVersionRow | undefined = useMemo(
     () => detail.data?.versions.find((v) => v.id === selectedVersionId),
@@ -129,10 +159,15 @@ export default function DocumentDetail() {
   const versions = detail.data?.versions ?? [];
   const canCompare = versions.length >= 2;
   const saving = updateDoc.isPending || saveExtractFields.isPending || upsertClaim.isPending || createDoc.isPending;
+  const scopedCanView = isAddMode ? canView : canView && canViewDocument;
+  const scopedCanEdit = !isAddMode && canEdit && canEditDocument;
+  const scopedCanDelete = !isAddMode && canDelete && canDeleteDocument;
+  const scopedCanPrint = canPrint || canPrintDocument;
+  const scopedCanCreate = canCreate && (selectedNewTypeId ? canCreateSelectedType : true);
 
   // ---- Handlers: mode ----
   const enterEdit = () => setMode("editing");
-  const enterAdd = () => navigate(`/voyages/${voyageId}/documents/new`);
+  const enterAdd = () => guardedNavigate(`/voyages/${voyageId}/documents/new`);
 
   const revertAndExit = () => {
     if (detail.data) {
@@ -153,6 +188,16 @@ export default function DocumentDetail() {
   };
 
   const dirty = methods.formState.isDirty || isDirty;
+  const shouldBlockNavigation = (mode === "editing" || mode === "adding") && dirty;
+
+  function guardedNavigate(to: string) {
+    if (shouldBlockNavigation) {
+      setPendingNavigation(to);
+      setRouteLeaveConfirmOpen(true);
+      return;
+    }
+    navigate(to);
+  }
 
   const handleCancel = () => {
     if (dirty) setCancelConfirmOpen(true);
@@ -173,6 +218,11 @@ export default function DocumentDetail() {
 
     try {
       if (isAddMode) {
+        if (!scopedCanCreate) {
+          setError("document_type_id", { message: "Bạn không có quyền tạo loại chứng từ này" });
+          setActiveTab("general");
+          return;
+        }
         const created = await createDoc.mutateAsync({
           document_type_id: parsed.data.document_type_id,
           mandatory: parsed.data.mandatory,
@@ -246,8 +296,13 @@ export default function DocumentDetail() {
     }
   };
 
-  const handleDownload = () => {
-    if (previewUrl) window.open(previewUrl, "_blank", "noopener,noreferrer");
+  const handleDownload = async (version: DocumentVersionRow | undefined = selectedVersion) => {
+    try {
+      const url = await resolveVersionFileUrl(version);
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+    } catch {
+      setToast({ message: "Không lấy được liên kết tải xuống" });
+    }
   };
 
   const handleShareConfirm = async (user: { id: string; full_name: string }) => {
@@ -308,7 +363,7 @@ export default function DocumentDetail() {
         {/* Breadcrumb */}
         <div className="flex items-center gap-1.5 border-b border-border-base bg-white px-4 py-2 text-md text-text-sub">
           <button
-            onClick={() => navigate(`/voyages/${voyageId}/documents`)}
+            onClick={() => guardedNavigate(`/voyages/${voyageId}/documents`)}
             className="hover:underline"
           >
             Chứng từ chuyến đi
@@ -336,12 +391,12 @@ export default function DocumentDetail() {
         <DetailRibbon
           mode={mode}
           canCreate={canCreate}
-          canEdit={canEdit}
-          canDelete={canDelete}
-          canView={canView}
-          canPrint={canPrint}
+          canEdit={scopedCanEdit}
+          canDelete={scopedCanDelete}
+          canView={scopedCanView}
+          canPrint={scopedCanPrint}
           readOnly={!!readOnly}
-          canCompare={canCompare}
+          canCompare={scopedCanView && canCompare}
           saving={saving}
           onAdd={enterAdd}
           onEdit={enterEdit}
@@ -349,9 +404,9 @@ export default function DocumentDetail() {
           onCancel={handleCancel}
           onDelete={() => setDeleteOpen(true)}
           onAddVersion={() => setActiveTab("versions")}
-          onDownload={handleDownload}
+          onDownload={() => handleDownload()}
           onCompare={() => setCompareOpen(true)}
-          onPrint={() => navigate(`/voyages/${voyageId}/print?documentId=${documentId}`)}
+          onPrint={() => guardedNavigate(`/voyages/${voyageId}/print?documentId=${documentId}`)}
           onShare={() => setShareOpen(true)}
         />
 
@@ -434,11 +489,12 @@ export default function DocumentDetail() {
                 <TabsContent value="versions" className="m-0">
                   <VersionsTab
                     versions={versions}
-                    canEdit={canEdit}
+                    canView={scopedCanView}
+                    canEdit={scopedCanEdit}
                     readOnly={!!readOnly}
                     selectedVersionId={selectedVersionId}
                     onSelectVersion={(v) => setSelectedVersionId(v.id)}
-                    onDownloadVersion={(v) => setSelectedVersionId(v.id)}
+                    onDownloadVersion={(v) => handleDownload(v)}
                     onUploadFile={handleUploadFile}
                     uploading={createVersion.isPending}
                     uploadError={uploadError}
@@ -475,7 +531,7 @@ export default function DocumentDetail() {
                 ) : undefined
               }
               ocrSearch={ocrSearch}
-              onDownload={previewUrl ? handleDownload : undefined}
+              onDownload={previewUrl ? () => handleDownload() : undefined}
               className="h-full"
             />
           </div>
@@ -518,6 +574,24 @@ export default function DocumentDetail() {
         onConfirm={() => {
           setCancelConfirmOpen(false);
           revertAndExit();
+        }}
+      />
+
+      <ConfirmDialog
+        open={routeLeaveConfirmOpen}
+        onOpenChange={(open) => {
+          setRouteLeaveConfirmOpen(open);
+          if (!open) setPendingNavigation(null);
+        }}
+        title="Rời màn hình khi chưa lưu?"
+        description="Bạn có thay đổi chưa lưu. Rời màn hình sẽ mất các thay đổi này."
+        confirmLabel="Rời màn hình"
+        destructive
+        onConfirm={() => {
+          const next = pendingNavigation;
+          setRouteLeaveConfirmOpen(false);
+          setPendingNavigation(null);
+          if (next) navigate(next);
         }}
       />
 

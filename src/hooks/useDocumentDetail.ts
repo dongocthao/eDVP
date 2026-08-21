@@ -24,6 +24,21 @@ export function documentDetailQueryKey(documentId: string | undefined) {
   return ["document-detail", documentId] as const;
 }
 
+export async function resolveVersionFileUrl(version: DocumentVersionRow | null | undefined) {
+  if (!version) return null;
+  if (version.storage_provider === "google_drive" && version.external_web_view_link) {
+    return version.external_web_view_link;
+  }
+  if (version.storage_key) {
+    const { data, error } = await supabase.storage
+      .from(VERSION_BUCKET)
+      .createSignedUrl(version.storage_key, 60 * 10);
+    if (error) throw error;
+    return data.signedUrl;
+  }
+  return null;
+}
+
 export interface ExtractFieldSlot {
   /** id thật nếu đã có dòng docs.extract_field, undefined nếu chỉ là ô trống theo template */
   id?: string;
@@ -306,6 +321,14 @@ export function useCreateVersion(documentId: string | undefined) {
         .select()
         .single();
       if (insertErr) {
+        await supabase.storage.from(VERSION_BUCKET).remove([storagePath]);
+        if (currentVersion) {
+          await supabase
+            .schema("docs")
+            .from("document_version")
+            .update({ is_current: true })
+            .eq("id", currentVersion.id);
+        }
         if ((insertErr as { code?: string }).code === "23505") {
           throw new Error("File này đã tồn tại, trùng với 1 phiên bản khác (checksum trùng)");
         }
@@ -323,20 +346,7 @@ export function useCreateVersion(documentId: string | undefined) {
 export function useVersionFileUrl(version: DocumentVersionRow | null | undefined) {
   return useQuery({
     queryKey: ["version-file-url", version?.id, version?.storage_key],
-    queryFn: async () => {
-      if (!version) return null;
-      if (version.storage_provider === "google_drive" && version.external_web_view_link) {
-        return version.external_web_view_link;
-      }
-      if (version.storage_key) {
-        const { data, error } = await supabase.storage
-          .from(VERSION_BUCKET)
-          .createSignedUrl(version.storage_key, 60 * 10);
-        if (error) throw error;
-        return data.signedUrl;
-      }
-      return null;
-    },
+    queryFn: () => resolveVersionFileUrl(version),
     enabled: !!version,
   });
 }
