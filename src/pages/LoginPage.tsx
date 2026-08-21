@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Ship } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { fetchAppUserSecurityInfo, getTotpFactorId } from "@/hooks/useAuthFlows";
+import {
+  fetchAppUserSecurityInfo,
+  getTotpFactorId,
+  recordLoginSuccess,
+} from "@/hooks/useAuthFlows";
 import { LoginPasswordView } from "@/components/auth/LoginPasswordView";
 import { LoginOtpRequestView } from "@/components/auth/LoginOtpRequestView";
 import { LoginOtpSentView } from "@/components/auth/LoginOtpSentView";
@@ -55,6 +59,8 @@ export function LoginPage() {
         "Tài khoản đã bị khoá do đăng nhập sai quá 5 lần, liên hệ Quản trị hệ thống."
       );
     }
+
+    await recordLoginSuccess(userId);
 
     if (info.requiresMfa) {
       const factorId = await getTotpFactorId();

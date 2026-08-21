@@ -40,17 +40,10 @@ export function usePasswordLoginMutation() {
 }
 
 // [ĐÃ CHỐT — Spec_07 mục 5 #3] Ghi nhận đăng nhập SAI để khoá sau 5 lần liên
-// tiếp. Route thật cần gọi security.fn_record_login_failure(user_id), nhưng ở
-// thời điểm này (signInWithPassword vừa thất bại) client CHƯA có session nên
-// KHÔNG đọc được security.app_user để tự resolve user_id từ email (RLS chỉ
-// cho tự đọc dòng của chính mình). Vì vậy bắt buộc phải qua Edge Function chạy
-// service_role để tra email → user_id rồi gọi hàm RPC.
-//
-// ⚠️ TODO: tạo Edge Function `auth-record-login-failure` nhận { email }, dùng
-// service_role để: (1) tra auth.users theo email lấy user id, (2) gọi
-// `security.fn_record_login_failure(user_id)`, (3) trả về { locked: boolean }
-// để client hiện đúng thông báo "Tài khoản đã bị khoá do đăng nhập sai quá 5
-// lần, liên hệ Quản trị hệ thống" khi vừa chạm mốc khoá.
+// tiếp. Khi signInWithPassword thất bại, client chưa có session nên phải gọi
+// Edge Function chạy service_role để tra email → user_id, gọi
+// security.fn_record_login_failure(user_id), rồi đồng bộ ban Supabase Auth nếu
+// RPC trả về locked=true.
 export async function recordLoginFailure(email: string): Promise<{ locked: boolean }> {
   try {
     const { data, error } = await supabase.functions.invoke("auth-record-login-failure", {
@@ -59,8 +52,8 @@ export async function recordLoginFailure(email: string): Promise<{ locked: boole
     if (error) throw error;
     return (data as { locked: boolean }) ?? { locked: false };
   } catch {
-    // Edge Function chưa deploy — không chặn luồng đăng nhập, chỉ bỏ qua việc
-    // ghi nhận (tài khoản sẽ không tự khoá cho tới khi Edge Function sẵn sàng).
+    // Không chặn UI đăng nhập bằng lỗi hạ tầng pre-login; deployment phải theo
+    // dõi Edge Function này vì nếu hỏng thì tài khoản sẽ không tự khoá.
     return { locked: false };
   }
 }
