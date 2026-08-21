@@ -128,21 +128,31 @@ export function useBulkDecideApproval() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ approvalIds, action }: BulkDecideParams): Promise<BulkDecideResult> => {
-      const { data, error } = await supabase
-        .schema('workflow')
-        .from('approval_request')
-        .update({ status: ACTION_TO_STATUS[action], decided_at: new Date().toISOString() })
-        .in('id', approvalIds)
-        .eq('status', 'pending')
-        .select('id');
+      const decidedAt = new Date().toISOString();
+      const results = await Promise.all(
+        approvalIds.map(async (approvalId) => {
+          const { data, error } = await supabase
+            .schema('workflow')
+            .from('approval_request')
+            .update({ status: ACTION_TO_STATUS[action], decided_at: decidedAt })
+            .eq('id', approvalId)
+            .eq('status', 'pending')
+            .select('id');
 
-      if (error) throw error;
-      const succeededIds = (data ?? []).map((r) => r.id as string);
-      const failedIds = approvalIds.filter((id) => !succeededIds.includes(id));
+          return {
+            approvalId,
+            ok: !error && Boolean(data?.length),
+          };
+        })
+      );
+
+      const succeededIds = results.filter((r) => r.ok).map((r) => r.approvalId);
+      const failedIds = results.filter((r) => !r.ok).map((r) => r.approvalId);
       return { succeededIds, failedIds };
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['approval-queue'] });
+      queryClient.invalidateQueries({ queryKey: ['approval-detail'] });
     },
   });
 }

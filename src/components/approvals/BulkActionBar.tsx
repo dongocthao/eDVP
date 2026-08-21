@@ -19,14 +19,20 @@ interface Props {
 /** [Spec_08 §5 #3] Duyệt hàng loạt — confirm dialog → bulk-decide, báo rõ phần lỗi nếu có */
 export function BulkActionBar({ checkedIds, onDone }: Props) {
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const bulkDecide = useBulkDecideApproval();
 
   if (checkedIds.length === 0) return null;
 
   async function handleConfirm() {
-    const result = await bulkDecide.mutateAsync({ approvalIds: checkedIds, action: 'approve' });
-    setConfirmOpen(false);
-    onDone(result);
+    setError(null);
+    try {
+      const result = await bulkDecide.mutateAsync({ approvalIds: checkedIds, action: 'approve' });
+      setConfirmOpen(false);
+      onDone(result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể duyệt hàng loạt.');
+    }
   }
 
   return (
@@ -49,6 +55,11 @@ export function BulkActionBar({ checkedIds, onDone }: Props) {
               Bạn sắp duyệt <strong>{checkedIds.length}</strong> chứng từ đã chọn. Hành động này
               không thể hoàn tác.
             </p>
+            {error && (
+              <p className="mt-3 rounded-md bg-danger-bg px-3 py-2 text-md text-danger">
+                {error}
+              </p>
+            )}
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmOpen(false)}>
