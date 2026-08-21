@@ -32,6 +32,7 @@ export function VoyageClosureModal({ voyageId, open, onOpenChange }: VoyageClosu
   const [note, setNote] = useState("");
   const [finalConfirmOpen, setFinalConfirmOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const isClosing = closeVoyage.isPending;
 
   const handleLinkClick = (linkTo: string) => {
     onOpenChange(false);
@@ -107,7 +108,7 @@ export function VoyageClosureModal({ voyageId, open, onOpenChange }: VoyageClosu
                           onClick={() => handleLinkClick(item.linkTo)}
                           className="flex shrink-0 items-center gap-0.5 text-sm font-medium text-ocean-700 hover:underline"
                         >
-                          Xem chi tiết
+                          {item.key === "pending_approval" ? "Xem trong Phê duyệt" : "Xem chi tiết"}
                           <ArrowRight className="h-3 w-3" />
                         </button>
                       )}
@@ -145,7 +146,7 @@ export function VoyageClosureModal({ voyageId, open, onOpenChange }: VoyageClosu
             <Button
               variant="primary"
               onClick={() => setFinalConfirmOpen(true)}
-              disabled={!checklist?.allOk || isLoading}
+              disabled={!checklist?.allOk || isLoading || isClosing}
               title={
                 !checklist?.allOk
                   ? "Chỉ có thể đóng hồ sơ khi cả 4 điều kiện đã đạt"
@@ -166,7 +167,7 @@ export function VoyageClosureModal({ voyageId, open, onOpenChange }: VoyageClosu
         confirmLabel="Đóng hồ sơ"
         destructive
         onConfirm={handleConfirmClose}
-        isLoading={closeVoyage.isPending}
+        isLoading={isClosing}
       />
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
