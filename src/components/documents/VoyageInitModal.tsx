@@ -24,7 +24,9 @@ import { useVessels } from "@/hooks/useVessels";
 import { useActiveAppUsers } from "@/hooks/useActiveAppUsers";
 import { useLookupValues } from "@/hooks/useLookupValues";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
+import { useModulePermission } from "@/hooks/usePermission";
 import { DuplicateVoyageCodeError, useCreateVoyage } from "@/hooks/useVoyageInit";
+import { supabase } from "@/lib/supabase";
 import {
   OPERATION_TYPE_LABEL,
   emptyVoyageInitValues,
@@ -49,6 +51,7 @@ export function VoyageInitModal({ open, onOpenChange }: VoyageInitModalProps) {
   const { data: operators = [] } = useActiveAppUsers();
   const { data: departments = [] } = useLookupValues("department");
   const { data: currentUser } = useCurrentUser();
+  const { data: canCreateVoyage = false } = useModulePermission("create");
   const createVoyage = useCreateVoyage();
 
   const {
@@ -70,6 +73,7 @@ export function VoyageInitModal({ open, onOpenChange }: VoyageInitModalProps) {
 
   const handleVesselChange = (id: string) => {
     setValue("vessel_id", id, { shouldDirty: true });
+    clearErrors("voyage_code");
   };
 
   const requestClose = () => {
@@ -82,7 +86,34 @@ export function VoyageInitModal({ open, onOpenChange }: VoyageInitModalProps) {
     clearErrors();
   };
 
+  const validateUniqueVoyageCode = async () => {
+    const voyageCode = getValues("voyage_code").trim();
+    const selectedVesselId = getValues("vessel_id");
+    if (!voyageCode || !selectedVesselId) return true;
+
+    const { data, error } = await supabase
+      .schema("core")
+      .from("voyage")
+      .select("id")
+      .eq("vessel_id", selectedVesselId)
+      .eq("voyage_code", voyageCode)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (error) return true;
+    if (data) {
+      setError("voyage_code", { message: "Ký hiệu chuyến đã tồn tại cho tàu này" });
+      return false;
+    }
+    clearErrors("voyage_code");
+    return true;
+  };
+
   const handleSave = async () => {
+    if (!canCreateVoyage) {
+      setToast({ message: "Bạn không có quyền khởi tạo chuyến đi" });
+      return;
+    }
     clearErrors();
     const raw = getValues();
     const parsed = voyageInitSchema.safeParse(raw);
@@ -92,6 +123,8 @@ export function VoyageInitModal({ open, onOpenChange }: VoyageInitModalProps) {
       }
       return;
     }
+    const isUnique = await validateUniqueVoyageCode();
+    if (!isUnique) return;
     try {
       const created = await createVoyage.mutateAsync({
         values: parsed.data,
@@ -137,7 +170,13 @@ export function VoyageInitModal({ open, onOpenChange }: VoyageInitModalProps) {
                 Ký hiệu chuyến <span className="text-danger">*</span>
               </label>
               <div>
-                <Input placeholder="vd VTCO09-0526" {...register("voyage_code")} />
+                <Input
+                  placeholder="vd VTCO09-0526"
+                  {...register("voyage_code")}
+                  onBlur={() => {
+                    void validateUniqueVoyageCode();
+                  }}
+                />
                 {errors.voyage_code && (
                   <p className="mt-1 text-sm text-danger">{errors.voyage_code.message}</p>
                 )}
@@ -275,8 +314,12 @@ export function VoyageInitModal({ open, onOpenChange }: VoyageInitModalProps) {
             <Button variant="secondary" onClick={requestClose}>
               Thoát
             </Button>
-            <Button variant="primary" onClick={handleSave} disabled={createVoyage.isPending}>
-              {createVoyage.isPending ? "Đang lưu…" : "Lưu"}
+            <Button
+              variant="primary"
+              onClick={handleSave}
+              disabled={createVoyage.isPending || !canCreateVoyage}
+            >
+              {createVoyage.isPending ? "Đang lưu…" : canCreateVoyage ? "Lưu" : "Không có quyền tạo"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -291,7 +334,6 @@ export function VoyageInitModal({ open, onOpenChange }: VoyageInitModalProps) {
         destructive
         onConfirm={() => {
           setExitConfirmOpen(false);
-          reset(emptyVoyageInitValues);
           onOpenChange(false);
         }}
       />
