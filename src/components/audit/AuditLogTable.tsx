@@ -85,6 +85,19 @@ const columns: ColumnDef<AuditLogRow>[] = [
     header: 'Mô tả',
     cell: (ctx) => <span className="line-clamp-1 text-text-sub">{ctx.getValue<string>() ?? '—'}</span>,
   },
+  {
+    id: 'client',
+    header: 'IP / Thiết bị',
+    cell: (ctx) => {
+      const row = ctx.row.original;
+      return (
+        <div className="max-w-[220px] text-sm text-text-sub">
+          <div className="font-medium text-text-main">{row.ip_address ?? '—'}</div>
+          <div className="line-clamp-1">{row.device_info ?? '—'}</div>
+        </div>
+      );
+    },
+  },
 ];
 
 interface Props {
@@ -124,8 +137,8 @@ export function AuditLogTable({
             columns={columns}
             data={rows}
             onRowClick={onSelectRow}
+            selectedIds={selectedId ? new Set([selectedId]) : undefined}
             emptyMessage="Không có hoạt động nào khớp bộ lọc hiện tại"
-            className={selectedId ? 'ring-1 ring-ocean-100' : undefined}
           />
         )}
       </div>
