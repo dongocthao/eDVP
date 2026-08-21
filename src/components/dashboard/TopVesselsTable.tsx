@@ -28,18 +28,22 @@ interface Props {
 export function TopVesselsTable({ data, isLoading }: Props) {
   const navigate = useNavigate();
   const [navigatingId, setNavigatingId] = useState<string | null>(null);
+  const [navigationMessage, setNavigationMessage] = useState<string | null>(null);
 
   async function handleRowClick(row: TopVesselRow) {
     setNavigatingId(row.vessel_id);
+    setNavigationMessage(null);
     try {
-      // [Spec_05 §5 #4] mở voyage 'open' gần nhất (start_date mới nhất) của tàu
-      // đó; nếu không có voyage đang mở, điều hướng tới view liệt kê để tự chọn.
+      // [Workaround Task 5] Route /vessels/:vesselId/voyages chưa có màn thật,
+      // nên mở thẳng voyage đang open gần nhất của tàu và không điều hướng qua route trung gian.
       const voyageId = await fetchLatestOpenVoyageForVessel(row.vessel_id);
       if (voyageId) {
         navigate(`/voyages/${voyageId}/documents`);
       } else {
-        navigate(`/vessels/${row.vessel_id}/voyages`);
+        setNavigationMessage(`Tàu ${row.vessel_name} chưa có chuyến đang mở để điều hướng.`);
       }
+    } catch {
+      setNavigationMessage('Không mở được chuyến gần nhất của tàu này. Vui lòng thử lại.');
     } finally {
       setNavigatingId(null);
     }
@@ -62,6 +66,7 @@ export function TopVesselsTable({ data, isLoading }: Props) {
           />
         )}
         {navigatingId && <p className="mt-2 text-sm text-text-sub">Đang mở chuyến gần nhất…</p>}
+        {navigationMessage && <p className="mt-2 text-sm text-warning">{navigationMessage}</p>}
       </CardContent>
     </Card>
   );
