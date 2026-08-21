@@ -18,7 +18,9 @@ import { useVoyage } from "@/hooks/useVoyage";
 import { useLookupValues } from "@/hooks/useLookupValues";
 import { usePrintManifest, useUserNames, type PrintableItem } from "@/hooks/usePrintManifest";
 import { useVersionFileUrl } from "@/hooks/useDocumentDetail";
-import { useModulePermission } from "@/hooks/usePermission";
+import { useModulePermission, usePermission } from "@/hooks/usePermission";
+import { supabase } from "@/lib/supabase";
+import type { AuditActionType } from "@/types/database";
 
 const WATERMARK_LABELS: Record<string, string> = {
   "da-doi-chieu": "ĐÃ ĐỐI CHIẾU",
@@ -53,6 +55,7 @@ export default function DocumentPrint() {
   const [selectedId, setSelectedId] = useState<string | undefined>(initialDocId);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [printIntent, setPrintIntent] = useState<"single" | "all">("single");
   const [options, setOptions] = useState<PrintOptionsState>({
     scope: "single",
     pageScope: "all",
@@ -74,7 +77,11 @@ export default function DocumentPrint() {
   const selectedItem: PrintableItem | undefined = printableItems.find(
     (i) => i.document.id === selectedId
   );
-  const { data: previewUrl } = useVersionFileUrl(selectedItem?.currentVersion ?? null);
+  const { data: canPrintSelected = false } = usePermission("print", {
+    documentTypeId: selectedItem?.documentType.id,
+  });
+  const visibleSelectedItem = canPrintSelected ? selectedItem : undefined;
+  const { data: previewUrl } = useVersionFileUrl(visibleSelectedItem?.currentVersion ?? null);
 
   const patchOptions = (patch: Partial<PrintOptionsState>) =>
     setOptions((prev) => ({ ...prev, ...patch }));
@@ -86,26 +93,62 @@ export default function DocumentPrint() {
       ? options.watermarkCustomText || undefined
       : WATERMARK_LABELS[options.watermark];
 
-  const handlePrint = () => {
+  const logPrintEvent = async (
+    actionType: AuditActionType,
+    description: string,
+    scope: "single" | "all" = options.scope
+  ) => {
+    const { data: userData } = await supabase.auth.getUser();
+    await supabase.schema("audit").from("audit_log").insert({
+      actor_id: userData.user?.id ?? null,
+      action_type: actionType,
+      object_type: scope === "single" ? "document" : "voyage",
+      object_id: scope === "single" ? visibleSelectedItem?.document.id ?? null : voyageId ?? null,
+      object_label:
+        scope === "single"
+          ? visibleSelectedItem?.documentType.name ?? null
+          : voyage?.voyage_code ?? null,
+      description,
+    });
+  };
+
+  const handlePrint = async () => {
+    setPrintIntent(options.scope);
     window.print();
+    try {
+      await logPrintEvent(
+        "update",
+        options.scope === "single"
+          ? `Đã in chứng từ ${visibleSelectedItem?.documentType.name ?? ""}`
+          : `Đã in hồ sơ chuyến ${voyage?.voyage_code ?? ""}`
+      );
+    } catch {
+      setToast({ message: "Đã mở hộp thoại in, nhưng ghi nhật ký in thất bại." });
+    }
   };
 
   const handleExportPdf = async () => {
     setExporting(true);
-    // TODO(backend): tích hợp pdf-lib/pdfkit để merge thật: trang bìa (tự sinh) + trang danh mục
-    // (tự sinh) + toàn bộ file chứng từ hiện hành (convert ảnh→PDF nếu cần) thành 1 file .pdf.
-    // Endpoint tương ứng: POST /api/voyages/:voyageId/print/export-pdf (Spec_03 mục 2.3).
-    // Bản này chưa có backend riêng nên chỉ giả lập độ trễ rồi báo cho người dùng.
-    await new Promise((r) => setTimeout(r, 1500));
+    setPrintIntent("all");
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    window.print();
+    try {
+      await logPrintEvent("download", `Đã xuất PDF gộp hồ sơ chuyến ${voyage?.voyage_code ?? ""}`, "all");
+    } catch {
+      setToast({ message: "Đã mở hộp thoại xuất PDF, nhưng ghi nhật ký xuất thất bại." });
+    }
     setExporting(false);
     setToast({
-      message: "Xuất PDF gộp hồ sơ cần tích hợp backend (pdf-lib) — xem TODO trong code",
+      message:
+        skippedTypeNames.length > 0
+          ? `Đã mở hộp thoại in/xuất PDF. Đã bỏ qua ${skippedTypeNames.length} chứng từ thiếu tệp.`
+          : "Đã mở hộp thoại in/xuất PDF gộp hồ sơ.",
     });
   };
 
   // ---- Nội dung sẽ hiện khi in thật (.print-only), lặp lại theo "Số bản in" ----
   const printUnit = useMemo(() => {
-    if (options.scope === "all" && voyage) {
+    if (printIntent === "all" && voyage) {
       return (
         <>
           <PrintCoverPage
@@ -126,18 +169,18 @@ export default function DocumentPrint() {
         </>
       );
     }
-    if (selectedItem) {
+    if (visibleSelectedItem) {
       return (
         <PrintSingleDocumentPage
-          title={`${selectedItem.documentType.name} — v${selectedItem.currentVersion.version_no}`}
+          title={`${visibleSelectedItem.documentType.name} — v${visibleSelectedItem.currentVersion.version_no}`}
           fileUrl={previewUrl ?? null}
-          mimeType={selectedItem.currentVersion.mime_type}
+          mimeType={visibleSelectedItem.currentVersion.mime_type}
         />
       );
     }
     return null;
   }, [
-    options.scope,
+    printIntent,
     voyage,
     cargo,
     ports,
@@ -145,7 +188,7 @@ export default function DocumentPrint() {
     userMap,
     manifestRows,
     printableItems,
-    selectedItem,
+    visibleSelectedItem,
     previewUrl,
     watermarkText,
   ]);
@@ -205,10 +248,10 @@ export default function DocumentPrint() {
             <div className="min-w-0 flex-1 p-3">
               <DocumentViewer
                 fileUrl={previewUrl ?? null}
-                mimeType={selectedItem?.currentVersion.mime_type ?? null}
+                mimeType={visibleSelectedItem?.currentVersion.mime_type ?? null}
                 title={
-                  selectedItem
-                    ? `${selectedItem.documentType.name} — v${selectedItem.currentVersion.version_no}`
+                  visibleSelectedItem
+                    ? `${visibleSelectedItem.documentType.name} — v${visibleSelectedItem.currentVersion.version_no}`
                     : undefined
                 }
                 className="h-full"
@@ -219,7 +262,7 @@ export default function DocumentPrint() {
               <PrintOptionsPanel
                 options={options}
                 onChange={patchOptions}
-                selectedItem={selectedItem}
+                selectedItem={visibleSelectedItem}
                 skippedTypeNames={skippedTypeNames}
                 onPrint={handlePrint}
                 onExportPdf={handleExportPdf}

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Search, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { usePermission } from "@/hooks/usePermission";
 import type { PrintableItem } from "@/hooks/usePrintManifest";
 
 export interface DocumentPickerListProps {
@@ -36,27 +37,51 @@ export function DocumentPickerList({ items, selectedId, onSelect }: DocumentPick
           <p className="p-3 text-center text-md text-text-sub">Không có chứng từ khớp</p>
         ) : (
           filtered.map((item) => (
-            <button
+            <PrintablePickerItem
               key={item.document.id}
-              onClick={() => onSelect(item)}
-              className={cn(
-                "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-bg-strip",
-                selectedId === item.document.id && "bg-ocean-100"
-              )}
-            >
-              <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ocean-700" />
-              <div className="min-w-0">
-                <div className="truncate text-md font-medium text-text-main">
-                  {item.documentType.name}
-                </div>
-                <div className="truncate text-sm text-text-sub">
-                  {item.documentType.group?.name} · v{item.currentVersion.version_no}
-                </div>
-              </div>
-            </button>
+              item={item}
+              selected={selectedId === item.document.id}
+              onSelect={onSelect}
+            />
           ))
         )}
       </div>
     </div>
+  );
+}
+
+function PrintablePickerItem({
+  item,
+  selected,
+  onSelect,
+}: {
+  item: PrintableItem;
+  selected: boolean;
+  onSelect: (item: PrintableItem) => void;
+}) {
+  const { data: canPrintItem = false, isLoading } = usePermission("print", {
+    documentTypeId: item.documentType.id,
+  });
+
+  if (!isLoading && !canPrintItem) return null;
+
+  return (
+    <button
+      onClick={() => onSelect(item)}
+      disabled={isLoading}
+      className={cn(
+        "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-bg-strip",
+        selected && "bg-ocean-100",
+        isLoading && "opacity-50"
+      )}
+    >
+      <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ocean-700" />
+      <div className="min-w-0">
+        <div className="truncate text-md font-medium text-text-main">{item.documentType.name}</div>
+        <div className="truncate text-sm text-text-sub">
+          {item.documentType.group?.name} · v{item.currentVersion.version_no}
+        </div>
+      </div>
+    </button>
   );
 }
