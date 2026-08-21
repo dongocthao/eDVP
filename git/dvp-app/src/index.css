@@ -1,0 +1,77 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-bg-canvas text-text-main antialiased;
+    font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+    font-size: 12px;
+  }
+
+  * {
+    @apply border-border-base;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #c1c9d1;
+    border-radius: 9999px;
+  }
+}
+
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+  }
+}
+
+/* ===== In ấn (Screen 3 — Xem & In tài liệu) =====
+   .print-only chỉ hiện khi in thật (window.print()), ẩn hoàn toàn khi xem trên màn hình.
+   .no-print bị ẩn khi in — dùng để ẩn topbar/ribbon/sidebar/toolbar. */
+.print-only {
+  display: none;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  .print-page {
+    page-break-after: always;
+    break-after: page;
+  }
+  .print-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  [data-app-shell] {
+    height: auto !important;
+    display: block !important;
+    overflow: visible !important;
+  }
+  @page {
+    margin: 14mm;
+  }
+}

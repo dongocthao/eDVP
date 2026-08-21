@@ -1,0 +1,270 @@
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ChevronRight } from "lucide-react";
+
+import { ResizablePanel } from "@/components/shared/ResizablePanel";
+import { DocumentViewer } from "@/components/shared/DocumentViewer";
+import { Toast, type ToastState } from "@/components/shared/Toast";
+import { DocumentPickerList } from "@/components/documents/DocumentPickerList";
+import {
+  PrintOptionsPanel,
+  type PrintOptionsState,
+} from "@/components/documents/PrintOptionsPanel";
+import { PrintCoverPage } from "@/components/documents/PrintCoverPage";
+import { PrintManifestPage } from "@/components/documents/PrintManifestPage";
+import { PrintSingleDocumentPage } from "@/components/documents/PrintSingleDocumentPage";
+
+import { useVoyage } from "@/hooks/useVoyage";
+import { useLookupValues } from "@/hooks/useLookupValues";
+import { usePrintManifest, useUserNames, type PrintableItem } from "@/hooks/usePrintManifest";
+import { useVersionFileUrl } from "@/hooks/useDocumentDetail";
+import { useModulePermission } from "@/hooks/usePermission";
+
+const WATERMARK_LABELS: Record<string, string> = {
+  "da-doi-chieu": "ĐÃ ĐỐI CHIẾU",
+  "ban-sao": "BẢN SAO",
+};
+
+export default function DocumentPrint() {
+  const { voyageId } = useParams<{ voyageId: string }>();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const initialDocId = searchParams.get("documentId") ?? undefined;
+
+  const { data: voyage } = useVoyage(voyageId);
+  const { data: canPrint = false } = useModulePermission("print");
+  const {
+    printableItems,
+    manifestRows,
+    cargo,
+    skippedTypeNames,
+    isLoading,
+    isError,
+    refetch,
+  } = usePrintManifest(voyageId);
+  const { data: ports = [] } = useLookupValues("port");
+  const { data: uoms = [] } = useLookupValues("uom");
+  const { data: userMap } = useUserNames([
+    voyage?.operator_user_id,
+    voyage?.checked_by,
+    voyage?.approved_by,
+  ]);
+
+  const [selectedId, setSelectedId] = useState<string | undefined>(initialDocId);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [options, setOptions] = useState<PrintOptionsState>({
+    scope: "single",
+    pageScope: "all",
+    pageRange: "",
+    copies: 1,
+    paperSize: "A4",
+    orientation: "portrait",
+    watermark: "none",
+    watermarkCustomText: "",
+  });
+
+  // Chọn sẵn document đầu tiên (hoặc theo ?documentId=) khi data tải xong
+  useEffect(() => {
+    if (printableItems.length === 0) return;
+    if (selectedId && printableItems.some((i) => i.document.id === selectedId)) return;
+    setSelectedId(printableItems[0].document.id);
+  }, [printableItems, selectedId]);
+
+  const selectedItem: PrintableItem | undefined = printableItems.find(
+    (i) => i.document.id === selectedId
+  );
+  const { data: previewUrl } = useVersionFileUrl(selectedItem?.currentVersion ?? null);
+
+  const patchOptions = (patch: Partial<PrintOptionsState>) =>
+    setOptions((prev) => ({ ...prev, ...patch }));
+
+  const watermarkText =
+    options.watermark === "none"
+      ? undefined
+      : options.watermark === "custom"
+      ? options.watermarkCustomText || undefined
+      : WATERMARK_LABELS[options.watermark];
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  const handleExportPdf = async () => {
+    setExporting(true);
+    // TODO(backend): tích hợp pdf-lib/pdfkit để merge thật: trang bìa (tự sinh) + trang danh mục
+    // (tự sinh) + toàn bộ file chứng từ hiện hành (convert ảnh→PDF nếu cần) thành 1 file .pdf.
+    // Endpoint tương ứng: POST /api/voyages/:voyageId/print/export-pdf (Spec_03 mục 2.3).
+    // Bản này chưa có backend riêng nên chỉ giả lập độ trễ rồi báo cho người dùng.
+    await new Promise((r) => setTimeout(r, 1500));
+    setExporting(false);
+    setToast({
+      message: "Xuất PDF gộp hồ sơ cần tích hợp backend (pdf-lib) — xem TODO trong code",
+    });
+  };
+
+  // ---- Nội dung sẽ hiện khi in thật (.print-only), lặp lại theo "Số bản in" ----
+  const printUnit = useMemo(() => {
+    if (options.scope === "all" && voyage) {
+      return (
+        <>
+          <PrintCoverPage
+            voyage={voyage}
+            vesselName={voyage.vessel?.name}
+            cargo={cargo}
+            ports={ports}
+            uoms={uoms}
+            operatorUser={userMap?.get(voyage.operator_user_id ?? "")}
+            checkedByUser={userMap?.get(voyage.checked_by ?? "")}
+            approvedByUser={userMap?.get(voyage.approved_by ?? "")}
+            watermarkText={watermarkText}
+          />
+          <PrintManifestPage voyageCode={voyage.voyage_code} rows={manifestRows} watermarkText={watermarkText} />
+          {printableItems.map((item) => (
+            <PrintSingleDocumentPageWithUrl key={item.document.id} item={item} watermarkText={watermarkText} />
+          ))}
+        </>
+      );
+    }
+    if (selectedItem) {
+      return (
+        <PrintSingleDocumentPage
+          title={`${selectedItem.documentType.name} — v${selectedItem.currentVersion.version_no}`}
+          fileUrl={previewUrl ?? null}
+          mimeType={selectedItem.currentVersion.mime_type}
+        />
+      );
+    }
+    return null;
+  }, [
+    options.scope,
+    voyage,
+    cargo,
+    ports,
+    uoms,
+    userMap,
+    manifestRows,
+    printableItems,
+    selectedItem,
+    previewUrl,
+    watermarkText,
+  ]);
+
+  const copiesArray = Array.from({ length: Math.max(1, options.copies) });
+
+  if (!canPrint) {
+    return (
+      <div className="flex h-full items-center justify-center text-md text-text-sub">
+        Bạn không có quyền truy cập màn hình này.
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-text-sub">
+        <p>Không tải được dữ liệu in ấn — kiểm tra kết nối hoặc quyền truy cập.</p>
+        <button
+          onClick={() => refetch()}
+          className="rounded-md bg-ocean-700 px-3 py-1.5 text-md text-white hover:bg-ocean-800"
+        >
+          Thử lại
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {/* Style động cho khổ giấy/hướng — chỉ có tác dụng khi in thật */}
+      <style>{`@media print { @page { size: ${options.paperSize} ${options.orientation}; } }`}</style>
+
+      <div className="no-print flex h-full flex-col">
+        <div className="flex items-center gap-1.5 border-b border-border-base bg-white px-4 py-2 text-md text-text-sub">
+          <button onClick={() => navigate(`/voyages/${voyageId}/documents`)} className="hover:underline">
+            Chứng từ chuyến đi
+          </button>
+          <ChevronRight className="h-3 w-3" />
+          <span className="font-medium text-text-main">{voyage?.voyage_code ?? "…"}</span>
+          <ChevronRight className="h-3 w-3" />
+          <span className="font-medium text-text-main">Xem & In tài liệu</span>
+        </div>
+
+        {isLoading ? (
+          <div className="flex flex-1 items-center justify-center text-md text-text-sub">Đang tải…</div>
+        ) : printableItems.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-md text-text-sub">
+            <p>Chưa có chứng từ nào có tệp để xem/in.</p>
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1">
+            <ResizablePanel min={190} max={420} defaultWidth={260} className="border-r bg-white">
+              <DocumentPickerList items={printableItems} selectedId={selectedId} onSelect={(i) => setSelectedId(i.document.id)} />
+            </ResizablePanel>
+
+            <div className="min-w-0 flex-1 p-3">
+              <DocumentViewer
+                fileUrl={previewUrl ?? null}
+                mimeType={selectedItem?.currentVersion.mime_type ?? null}
+                title={
+                  selectedItem
+                    ? `${selectedItem.documentType.name} — v${selectedItem.currentVersion.version_no}`
+                    : undefined
+                }
+                className="h-full"
+              />
+            </div>
+
+            <div className="w-detail-panel shrink-0 border-l border-border-base bg-white">
+              <PrintOptionsPanel
+                options={options}
+                onChange={patchOptions}
+                selectedItem={selectedItem}
+                skippedTypeNames={skippedTypeNames}
+                onPrint={handlePrint}
+                onExportPdf={handleExportPdf}
+                exporting={exporting}
+                totalPagesOfSelected={1}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Chỉ hiện khi in thật (window.print()) — xem .print-only trong index.css */}
+      <div className="print-only">
+        {copiesArray.map((_, i) => (
+          <div key={i}>{printUnit}</div>
+        ))}
+      </div>
+
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
+    </>
+  );
+}
+
+function PrintSingleDocumentPageWithUrl({
+  item,
+  watermarkText,
+}: {
+  item: PrintableItem;
+  watermarkText?: string;
+}) {
+  const { data: url } = useVersionFileUrl(item.currentVersion);
+  return (
+    <div className="relative">
+      <PrintSingleDocumentPage
+        title={`${item.documentType.name} — v${item.currentVersion.version_no}`}
+        fileUrl={url ?? null}
+        mimeType={item.currentVersion.mime_type}
+      />
+      {watermarkText && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden">
+          <span className="rotate-[-30deg] select-none whitespace-nowrap text-[64px] font-bold text-black/10">
+            {watermarkText}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
