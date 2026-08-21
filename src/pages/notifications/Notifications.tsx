@@ -19,12 +19,14 @@ import {
   useMarkNotificationRead,
   useNotificationCounts,
   useNotificationList,
+  useNotificationRealtimeSync,
 } from '@/hooks/useNotifications';
 import { resolveNotificationRoute, RelatedObjectNotFoundError } from '@/hooks/useNotificationNavigation';
 import type { Notification, NotificationCategory } from '@/types/database';
 
 export default function NotificationsPage() {
   const navigate = useNavigate();
+  useNotificationRealtimeSync();
   const [category, setCategory] = useState<NotificationCategory>('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);

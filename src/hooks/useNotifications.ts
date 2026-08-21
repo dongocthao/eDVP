@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -29,6 +30,49 @@ export function useNotificationCounts() {
     },
     staleTime: 30_000,
   });
+}
+
+/** [Spec_09 §9] Đồng bộ nhiều tab qua Supabase Realtime cho notification của chính user. */
+export function useNotificationRealtimeSync() {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let cancelled = false;
+
+    async function subscribe() {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user || cancelled) return;
+
+      channel = supabase
+        .channel(`notify.notification.${user.id}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'notify',
+            table: 'notification',
+            filter: `user_id=eq.${user.id}`,
+          },
+          () => {
+            queryClient.invalidateQueries({ queryKey: ['notification-list'] });
+            queryClient.invalidateQueries({ queryKey: ['notification-counts'] });
+          }
+        )
+        .subscribe();
+    }
+
+    subscribe();
+
+    return () => {
+      cancelled = true;
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [queryClient]);
 }
 
 /** [Spec_09 §7] infinite scroll, load 20 item/lần */
