@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
@@ -9,6 +9,8 @@ import {
   Lock,
   FileSpreadsheet,
   Plus,
+  Search,
+  SlidersHorizontal,
 } from "lucide-react";
 
 import { ResizablePanel } from "@/components/shared/ResizablePanel";
@@ -36,6 +38,10 @@ import { ClaimStatusBadge } from "@/components/documents/ClaimStatusBadge";
 import { DocumentRowActions } from "@/components/documents/DocumentRowActions";
 import { AddDocumentModal } from "@/components/documents/AddDocumentModal";
 import { BulkActionBar } from "@/components/documents/BulkActionBar";
+import {
+  BulkUploadDialog,
+  type BulkUploadMapping,
+} from "@/components/documents/BulkUploadDialog";
 import { VoyageInitModal } from "@/components/documents/VoyageInitModal";
 import { VoyageClosureModal } from "@/components/documents/VoyageClosureModal";
 
@@ -71,6 +77,14 @@ const STATUS_LABEL: Record<DocumentStatus, string> = {
   not_applicable: "Không phát sinh",
 };
 
+const MANDATORY_LABEL: Record<MandatoryFilter, string> = {
+  all: "Tất cả",
+  mandatory: "Bắt buộc",
+  optional: "Không bắt buộc",
+};
+
+type MandatoryFilter = "all" | "mandatory" | "optional";
+
 /** Gắn nhánh "Nhóm chứng từ" (cấp 4) vào đúng node voyage đang xem trong cây điều hướng */
 function attachGroupChildren(
   tree: NavTreeNode[],
@@ -93,7 +107,7 @@ export default function DocumentCatalog() {
   const navigate = useNavigate();
 
   const { data: voyage, isLoading: voyageLoading } = useVoyage(voyageId);
-  const { items, groups, statusCounts, isLoading, isError, refetch, isRefetching } =
+  const { items, groups, isLoading, isError, refetch, isRefetching } =
     useDocumentCatalogData(voyageId);
   const { tree: baseTree } = useNavTree();
   const { data: allDocumentTypes = [] } = useDocumentTypes();
@@ -111,17 +125,30 @@ export default function DocumentCatalog() {
   // ---- UI state ----
   const [viewMode, setViewMode] = useState<ViewMode>("table");
   const [groupByMode, setGroupByMode] = useState<GroupByMode>("group");
-  const [sidebarTab, setSidebarTab] = useState<"tree" | "saved">("tree");
   const [selectedGroupId, setSelectedGroupId] = useState<string | undefined>();
-  const [statusFilter, setStatusFilter] = useState<DocumentStatus | undefined>();
+  const [statusFilter, setStatusFilter] = useState<DocumentStatus | "all">("all");
+  const [mandatoryFilter, setMandatoryFilter] = useState<MandatoryFilter>("all");
+  const [quickSearch, setQuickSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [occurredFrom, setOccurredFrom] = useState("");
+  const [occurredTo, setOccurredTo] = useState("");
+  const [selectedTypeIds, setSelectedTypeIds] = useState<Set<string>>(new Set());
+  const [issuerQuery, setIssuerQuery] = useState("");
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
   const [voyageInitOpen, setVoyageInitOpen] = useState(false);
   const [closureOpen, setClosureOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string[] | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const readOnly = voyage?.status === "closed";
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => setDebouncedSearch(quickSearch.trim()), 300);
+    return () => window.clearTimeout(handle);
+  }, [quickSearch]);
 
   // ---- Nav tree ghép nhánh Nhóm chứng từ của voyage đang xem ----
   const navTree = useMemo(() => {
@@ -139,12 +166,53 @@ export default function DocumentCatalog() {
 
   // ---- Filter áp dụng ----
   const filteredItems = useMemo(() => {
+    const normalizedSearch = debouncedSearch.toLocaleLowerCase("vi");
+    const normalizedIssuer = issuerQuery.trim().toLocaleLowerCase("vi");
+    const typeIds = selectedTypeIds;
     return items.filter((item) => {
       if (selectedGroupId && item.document_type.group_id !== selectedGroupId) return false;
-      if (statusFilter && item.status !== statusFilter) return false;
+      if (statusFilter !== "all" && item.status !== statusFilter) return false;
+      if (mandatoryFilter === "mandatory" && !item.mandatory) return false;
+      if (mandatoryFilter === "optional" && item.mandatory) return false;
+      if (typeIds.size > 0 && !typeIds.has(item.document_type_id)) return false;
+      if (occurredFrom && (!item.occurred_at || item.occurred_at < occurredFrom)) return false;
+      if (occurredTo && (!item.occurred_at || item.occurred_at > `${occurredTo}T23:59:59`)) {
+        return false;
+      }
+      if (normalizedSearch) {
+        const haystack = [
+          item.document_type.name,
+          item.document_type.form_code,
+          item.current_version?.file_name,
+          item.current_version?.uploaded_by_user?.full_name,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLocaleLowerCase("vi");
+        if (!haystack.includes(normalizedSearch)) return false;
+      }
+      if (normalizedIssuer) {
+        // TODO(cần xác nhận): bổ sung docs.extract_field.value vào data contract của màn này
+        // để filter đúng đơn vị/công ty phát hành; hiện chỉ lọc tạm trên tên file/version đã fetch.
+        const issuerHaystack = [item.current_version?.file_name]
+          .filter(Boolean)
+          .join(" ")
+          .toLocaleLowerCase("vi");
+        if (!issuerHaystack.includes(normalizedIssuer)) return false;
+      }
       return true;
     });
-  }, [items, selectedGroupId, statusFilter]);
+  }, [
+    items,
+    selectedGroupId,
+    statusFilter,
+    mandatoryFilter,
+    selectedTypeIds,
+    occurredFrom,
+    occurredTo,
+    debouncedSearch,
+    issuerQuery,
+  ]);
 
   const chips: FilterChip[] = useMemo(() => {
     const list: FilterChip[] = [];
@@ -152,19 +220,65 @@ export default function DocumentCatalog() {
       const g = groups.find((x) => x.group.id === selectedGroupId);
       if (g) list.push({ id: "group", label: `Nhóm: ${g.group.name}` });
     }
-    if (statusFilter) {
+    if (statusFilter !== "all") {
       list.push({ id: "status", label: `Trạng thái: ${STATUS_LABEL[statusFilter]}` });
     }
+    if (mandatoryFilter !== "all") {
+      list.push({ id: "mandatory", label: `Bắt buộc: ${MANDATORY_LABEL[mandatoryFilter]}` });
+    }
+    if (debouncedSearch) {
+      list.push({ id: "search", label: `Tìm kiếm: ${debouncedSearch}` });
+    }
+    if (occurredFrom || occurredTo) {
+      list.push({
+        id: "occurred",
+        label: `Ngày phát sinh: ${occurredFrom || "…"} - ${occurredTo || "…"}`,
+      });
+    }
+    if (selectedTypeIds.size > 0) {
+      list.push({ id: "types", label: `Loại chứng từ: ${selectedTypeIds.size} loại` });
+    }
+    if (issuerQuery.trim()) {
+      list.push({ id: "issuer", label: `Đơn vị phát hành: ${issuerQuery.trim()}` });
+    }
     return list;
-  }, [selectedGroupId, statusFilter, groups]);
+  }, [
+    selectedGroupId,
+    statusFilter,
+    mandatoryFilter,
+    debouncedSearch,
+    occurredFrom,
+    occurredTo,
+    selectedTypeIds,
+    issuerQuery,
+    groups,
+  ]);
 
   const handleRemoveChip = (id: string) => {
     if (id === "group") setSelectedGroupId(undefined);
-    if (id === "status") setStatusFilter(undefined);
+    if (id === "status") setStatusFilter("all");
+    if (id === "mandatory") setMandatoryFilter("all");
+    if (id === "search") {
+      setQuickSearch("");
+      setDebouncedSearch("");
+    }
+    if (id === "occurred") {
+      setOccurredFrom("");
+      setOccurredTo("");
+    }
+    if (id === "types") setSelectedTypeIds(new Set());
+    if (id === "issuer") setIssuerQuery("");
   };
   const handleClearFilters = () => {
     setSelectedGroupId(undefined);
-    setStatusFilter(undefined);
+    setStatusFilter("all");
+    setMandatoryFilter("all");
+    setQuickSearch("");
+    setDebouncedSearch("");
+    setOccurredFrom("");
+    setOccurredTo("");
+    setSelectedTypeIds(new Set());
+    setIssuerQuery("");
   };
 
   const handleTreeSelect = (node: NavTreeNode) => {
@@ -272,8 +386,13 @@ export default function DocumentCatalog() {
       items.filter((i) => selectedRowIds.has(i.id)),
       `chung-tu-da-chon-${voyage?.voyage_code ?? "voyage"}.csv`
     );
-  const handleBulkUpload = () =>
-    setToast({ message: "Tải lên hàng loạt: dialog map file sẽ được bổ sung ở bản sau" });
+  const handleBulkUpload = () => setBulkUploadOpen(true);
+  const handleBulkUploadSubmit = async (mappings: BulkUploadMapping[]) => {
+    setToast({
+      message: `Đã xác nhận mapping ${mappings.length} file. Chức năng lưu file sẽ dùng API upload phiên bản.`,
+    });
+    setBulkUploadOpen(false);
+  };
 
   const handleAddSubmit = async (values: Parameters<typeof createDoc.mutateAsync>[0]) => {
     try {
@@ -323,7 +442,17 @@ export default function DocumentCatalog() {
         accessorFn: (row) => row.document_type.name,
         cell: ({ row }) => (
           <div className="flex flex-col">
-            <span className="font-medium text-text-main">{row.original.document_type.name}</span>
+            {row.original.current_version ? (
+              <button
+                type="button"
+                onClick={() => handleView(row.original)}
+                className="text-left font-medium text-ocean-800 hover:underline"
+              >
+                {row.original.document_type.name}
+              </button>
+            ) : (
+              <span className="font-medium text-text-main">{row.original.document_type.name}</span>
+            )}
             {row.original.document_type.form_code && (
               <span className="text-sm text-text-sub">{row.original.document_type.form_code}</span>
             )}
@@ -413,10 +542,35 @@ export default function DocumentCatalog() {
   );
 
   // ---- Group header renderer (theo rule tô màu C1.1) ----
-  const groupSummaryById = useMemo(
-    () => new Map(groups.map((g) => [g.group.id, g])),
-    [groups]
-  );
+  const groupSummaryById = useMemo(() => {
+    const byGroup = new Map<string, DocumentListItem[]>();
+    for (const item of filteredItems) {
+      const gid = item.document_type.group_id;
+      if (!byGroup.has(gid)) byGroup.set(gid, []);
+      byGroup.get(gid)!.push(item);
+    }
+    return new Map(
+      groups.map((g) => {
+        const groupItems = byGroup.get(g.group.id) ?? [];
+        const countable = groupItems.filter((i) => i.effective_status !== "not_applicable");
+        return [
+          g.group.id,
+          {
+            ...g,
+            sufficientCount: countable.filter(
+              (i) =>
+                i.effective_status === "sufficient" ||
+                i.effective_status === "settled" ||
+                i.effective_status === "closed"
+            ).length,
+            totalCount: countable.length,
+            hasOverdue: groupItems.some((i) => i.effective_status === "overdue"),
+            hasMissing: groupItems.some((i) => i.effective_status === "missing"),
+          },
+        ];
+      })
+    );
+  }, [groups, filteredItems]);
 
   const renderGroupHeader = (params: { groupKey: string; rows: DocumentListItem[] }) => {
     if (groupByMode === "status") {
@@ -477,14 +631,33 @@ export default function DocumentCatalog() {
       : undefined;
 
   // ---- KPI ----
-  const mandatoryItems = items.filter((i) => i.mandatory);
+  const visibleStatusCounts = useMemo(() => {
+    const counts: Record<DocumentStatus, number> = {
+      sufficient: 0,
+      missing: 0,
+      pending: 0,
+      overdue: 0,
+      not_applicable: 0,
+    };
+    for (const item of filteredItems) {
+      counts[item.status] += 1;
+    }
+    return counts;
+  }, [filteredItems]);
+
+  const selectedItems = useMemo(
+    () => items.filter((i) => selectedRowIds.has(i.id)),
+    [items, selectedRowIds]
+  );
+
+  const mandatoryItems = filteredItems.filter((i) => i.mandatory);
   const mandatorySufficient = mandatoryItems.filter((i) => i.status === "sufficient").length;
-  const totalVersionsApprox = items.reduce(
+  const totalVersionsApprox = filteredItems.reduce(
     (sum, i) => sum + (i.current_version?.version_no ?? 0),
     0
   );
-  const totalBytes = items.reduce((sum, i) => sum + (i.current_version?.file_size_bytes ?? 0), 0);
-  const hasSizeData = items.some((i) => i.current_version?.file_size_bytes);
+  const totalBytes = filteredItems.reduce((sum, i) => sum + (i.current_version?.file_size_bytes ?? 0), 0);
+  const hasSizeData = filteredItems.some((i) => i.current_version?.file_size_bytes);
 
   if (isError) {
     return (
@@ -547,14 +720,12 @@ export default function DocumentCatalog() {
         {/* Sidebar trái resizable */}
         <ResizablePanel min={190} max={420} defaultWidth={270} className="border-r bg-white">
           <Tabs
-            value={sidebarTab}
-            onValueChange={(v) => setSidebarTab(v as any)}
+            value="tree"
             className="flex h-full flex-col"
           >
             <div className="flex shrink-0 items-center justify-between px-2 pt-1.5">
               <TabsList>
                 <TabsTrigger value="tree">Cây thư mục</TabsTrigger>
-                <TabsTrigger value="saved">View đã lưu</TabsTrigger>
               </TabsList>
               {canCreate && !readOnly && (
                 <button
@@ -569,16 +740,121 @@ export default function DocumentCatalog() {
             <TabsContent value="tree" className="min-h-0 flex-1 overflow-auto p-1.5">
               <NavTree nodes={navTree} selectedId={selectedTreeId} onSelect={handleTreeSelect} />
             </TabsContent>
-            <TabsContent value="saved" className="min-h-0 flex-1 overflow-auto p-4 text-md text-text-sub">
-              Tính năng "View đã lưu" hiện chưa nằm trong phạm vi bản đầu (đã chốt bỏ — xem
-              Consolidated_Confirmations.md mục B6).
-            </TabsContent>
           </Tabs>
         </ResizablePanel>
 
         {/* Nội dung chính */}
         <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-auto p-3">
-          <FilterChipBar chips={chips} onRemove={handleRemoveChip} onClearAll={handleClearFilters} />
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-64 flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-sub" />
+                <input
+                  value={quickSearch}
+                  onChange={(event) => setQuickSearch(event.target.value)}
+                  className="h-8 w-full rounded-md border border-border-base bg-white pl-8 pr-3 text-md text-text-main outline-none focus:border-ocean-600"
+                  placeholder="Tìm tên chứng từ, số vận đơn, số hợp đồng"
+                  aria-label="Tìm kiếm nhanh chứng từ"
+                />
+              </div>
+
+              <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as DocumentStatus | "all")}>
+                <SelectTrigger className="w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Trạng thái: Tất cả</SelectItem>
+                  {STATUS_ORDER.map((status) => (
+                    <SelectItem key={status} value={status}>
+                      Trạng thái: {STATUS_LABEL[status]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select value={mandatoryFilter} onValueChange={(v) => setMandatoryFilter(v as MandatoryFilter)}>
+                <SelectTrigger className="w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Bắt buộc: Tất cả</SelectItem>
+                  <SelectItem value="mandatory">Bắt buộc</SelectItem>
+                  <SelectItem value="optional">Không bắt buộc</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen((value) => !value)}
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-md border border-border-base bg-white px-3 text-md text-text-main hover:bg-bg-strip",
+                  advancedOpen && "border-ocean-600 text-ocean-700"
+                )}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Lọc nâng cao
+              </button>
+            </div>
+
+            {advancedOpen && (
+              <div className="grid gap-3 rounded-md border border-border-base bg-white p-3 md:grid-cols-[1fr_1fr_1.4fr]">
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-sm font-medium text-text-main">
+                    Từ ngày
+                    <input
+                      type="date"
+                      value={occurredFrom}
+                      onChange={(event) => setOccurredFrom(event.target.value)}
+                      className="mt-1 h-8 w-full rounded-md border border-border-base px-2 text-md"
+                    />
+                  </label>
+                  <label className="text-sm font-medium text-text-main">
+                    Đến ngày
+                    <input
+                      type="date"
+                      value={occurredTo}
+                      onChange={(event) => setOccurredTo(event.target.value)}
+                      className="mt-1 h-8 w-full rounded-md border border-border-base px-2 text-md"
+                    />
+                  </label>
+                </div>
+
+                <label className="text-sm font-medium text-text-main">
+                  Đơn vị/công ty phát hành
+                  <input
+                    value={issuerQuery}
+                    onChange={(event) => setIssuerQuery(event.target.value)}
+                    className="mt-1 h-8 w-full rounded-md border border-border-base px-2 text-md"
+                    placeholder="Nhập tên đơn vị"
+                  />
+                </label>
+
+                <div>
+                  <p className="mb-1 text-sm font-medium text-text-main">Loại chứng từ cụ thể</p>
+                  <div className="max-h-24 overflow-auto rounded-md border border-border-base bg-bg-panel p-2">
+                    {allDocumentTypes.map((type) => (
+                      <label key={type.id} className="flex items-center gap-2 py-1 text-sm text-text-main">
+                        <Checkbox
+                          checked={selectedTypeIds.has(type.id)}
+                          onCheckedChange={(checked) => {
+                            setSelectedTypeIds((previous) => {
+                              const next = new Set(previous);
+                              if (checked) next.add(type.id);
+                              else next.delete(type.id);
+                              return next;
+                            });
+                          }}
+                        />
+                        <span className="truncate">{type.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <FilterChipBar chips={chips} onRemove={handleRemoveChip} onClearAll={handleClearFilters} />
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -684,7 +960,7 @@ export default function DocumentCatalog() {
         {/* Panel phải cố định — donut + KPI */}
         <div className="w-stats-panel shrink-0 overflow-auto border-l border-border-base bg-white p-3">
           <h3 className="mb-2 text-md font-semibold text-text-main">Tổng quan trạng thái</h3>
-          <DocumentsDonut counts={statusCounts} />
+          <DocumentsDonut counts={visibleStatusCounts} />
 
           <div className="mt-4 flex flex-col gap-2">
             <KpiCard
@@ -713,6 +989,13 @@ export default function DocumentCatalog() {
         existingTypeIds={new Set(items.map((i) => i.document_type_id))}
         onSubmit={handleAddSubmit}
         isSubmitting={createDoc.isPending}
+      />
+
+      <BulkUploadDialog
+        open={bulkUploadOpen}
+        onOpenChange={setBulkUploadOpen}
+        documents={selectedItems}
+        onSubmit={handleBulkUploadSubmit}
       />
 
       <ConfirmDialog

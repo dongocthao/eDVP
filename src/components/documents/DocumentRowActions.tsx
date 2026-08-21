@@ -1,5 +1,6 @@
 import { Eye, Download, History, CloudUpload, Bell, Ban } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { usePermission } from "@/hooks/usePermission";
 import type { DocumentListItem } from "@/types/database";
 
 export interface DocumentRowActionsProps {
@@ -56,6 +57,15 @@ export function DocumentRowActions({
   onUpload,
   onRemind,
 }: DocumentRowActionsProps) {
+  const { data: canViewDocument = false } = usePermission("view", {
+    documentTypeId: doc.document_type_id,
+  });
+  const { data: canEditDocument = false } = usePermission("edit", {
+    documentTypeId: doc.document_type_id,
+  });
+  const mayView = canView && canViewDocument;
+  const mayEdit = canEdit && canEditDocument;
+
   if (doc.effective_status === "not_applicable") {
     return (
       <div className="flex items-center gap-0.5">
@@ -72,28 +82,30 @@ export function DocumentRowActions({
     <div className="flex items-center gap-0.5">
       {hasFile ? (
         <>
-          {canView && (
+          {mayView && (
             <IconBtn title="Xem" onClick={() => onView(doc)}>
               <Eye className="h-3.5 w-3.5" />
             </IconBtn>
           )}
-          {canView && (
+          {mayView && (
             <IconBtn title="Tải xuống" onClick={() => onDownload(doc)}>
               <Download className="h-3.5 w-3.5" />
             </IconBtn>
           )}
-          <IconBtn title="Lịch sử phiên bản" onClick={() => onHistory(doc)}>
-            <History className="h-3.5 w-3.5" />
-          </IconBtn>
+          {mayView && (
+            <IconBtn title="Lịch sử phiên bản" onClick={() => onHistory(doc)}>
+              <History className="h-3.5 w-3.5" />
+            </IconBtn>
+          )}
         </>
       ) : (
         <>
-          {canEdit && !readOnly && (
+          {mayEdit && !readOnly && (
             <IconBtn title="Tải lên" onClick={() => onUpload(doc)}>
               <CloudUpload className="h-3.5 w-3.5" />
             </IconBtn>
           )}
-          {canEdit && !readOnly && (
+          {mayEdit && !readOnly && (
             <IconBtn title="Gửi nhắc nhở" onClick={() => onRemind(doc)}>
               <Bell className="h-3.5 w-3.5" />
             </IconBtn>
